@@ -213,7 +213,7 @@
 
 
 # ---------------------------------------------------------
-# 7) MODULE: Poke AI (Daily Summary)
+# 7) MODULE: Poke AI  (Daily Summary)
 # ---------------------------------------------------------
 # PURPOSE:
 # - Send a daily message with:

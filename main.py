@@ -31,6 +31,7 @@ res = notion.data_sources.query(
     page_size=5
 )
 
+#test
 print("Connected ✅ Showing up to 5 items:")
 for page in res["results"]:
     title_prop = page["properties"].get("Name", {})
