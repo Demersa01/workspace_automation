@@ -1,43 +1,89 @@
-import os
-from dotenv import load_dotenv
-from notion_client import Client
+"""
+main.py
 
-import os
-from dotenv import load_dotenv
-from notion_client import Client
+CLI entrypoint.
 
-# 1) Load environment variables
-load_dotenv()
+Commands:
+- python main.py canvas  -> Canvas → Notion (upsert by Canvas ID)
+- python main.py google  -> Notion → Google Calendar (upsert by Google Event ID)
+- python main.py all     -> canvas then google
+"""
 
-NOTION_TOKEN = os.getenv("NOTION_TOKEN")
-DATABASE_ID = os.getenv("NOTION_DATABASE_ID")
-DATA_SOURCE_ID = os.getenv("NOTION_DATA_SOURCE_ID")
+from __future__ import annotations
 
-if not NOTION_TOKEN or not DATABASE_ID:
-    raise SystemExit("Missing NOTION_TOKEN or NOTION_DATABASE_ID in .env")
+import sys
 
-# 2) Create Notion client
-notion = Client(auth=NOTION_TOKEN)
-
-# 3) Get data_source_id if not stored yet (run once)
-if not DATA_SOURCE_ID:
-    db = notion.databases.retrieve(database_id=DATABASE_ID)
-    DATA_SOURCE_ID = db["data_sources"][0]["id"]
-    print("Found data_source_id:", DATA_SOURCE_ID)
-
-# 4) Query the database (NEW API)
-res = notion.data_sources.query(
-    data_source_id=DATA_SOURCE_ID,
-    page_size=5
+from canvas import CanvasClient, pull_canvas_items
+from notion_client import NotionMasterClient, load_notion_config
+from save_to_google import sync_notion_to_google_calendar
+from utils import (
+    compute_date_window,
+    env_bool,
+    env_int,
+    env_str,
+    load_env,
+    require_env,
+    setup_logger,
 )
 
-#test
-print("Connected ✅ Showing up to 5 items:")
-for page in res["results"]:
-    title_prop = page["properties"].get("Name", {})
-    title = ""
 
-    if title_prop.get("type") == "title" and title_prop.get("title"):
-        title = title_prop["title"][0]["plain_text"]
+def sync_canvas_to_notion() -> dict:
+    debug = env_bool("DEBUG", False)
+    logger = setup_logger(debug=debug)
 
-    print("-", title or "(no title)")
+    base_url = require_env("CANVAS_BASE_URL")
+    token = require_env("CANVAS_API_TOKEN")
+    timezone_name = env_str("TIMEZONE", "America/Los_Angeles") or "America/Los_Angeles"
+    include_past_days = env_int("INCLUDE_PAST_DAYS", 14)
+    lookahead_days = env_int("SYNC_LOOKAHEAD_DAYS", 120)
+
+    window = compute_date_window(
+        tz_name=timezone_name,
+        include_past_days=include_past_days,
+        lookahead_days=lookahead_days,
+    )
+
+    cfg = load_notion_config()
+    notion = NotionMasterClient(cfg)
+
+    client = CanvasClient(base_url=base_url, api_token=token)
+    items, restricted_courses = pull_canvas_items(client=client, window=window, logger=logger)
+
+    created = updated = errors = 0
+    for item in items:
+        try:
+            action, _page_id = notion.upsert_canvas_item(item)
+            if action == "created":
+                created += 1
+            else:
+                updated += 1
+        except Exception as e:
+            errors += 1
+            logger.exception("Error upserting Canvas item %s: %s", item.get("canvas_id"), e)
+
+    if restricted_courses:
+        logger.warning("Restricted courses (skipped): %s", ", ".join(restricted_courses))
+
+    logger.info("Canvas → Notion done. created=%d updated=%d errors=%d", created, updated, errors)
+    return {"created": created, "updated": updated, "errors": errors, "restricted": len(restricted_courses)}
+
+
+def main(argv: list[str]) -> int:
+    load_env()
+
+    cmd = argv[1] if len(argv) > 1 else "all"
+    if cmd not in {"canvas", "google", "all"}:
+        print("Usage: python main.py [canvas|google|all]")
+        return 2
+
+    if cmd in {"canvas", "all"}:
+        sync_canvas_to_notion()
+
+    if cmd in {"google", "all"}:
+        sync_notion_to_google_calendar()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

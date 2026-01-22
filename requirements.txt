@@ -9,3 +9,7 @@ idna==3.11
 notion-client==2.7.0
 python-dotenv==1.2.1
 typing_extensions==4.15.0
+requests==2.32.3
+google-api-python-client==2.159.0
+google-auth==2.37.0
+google-auth-oauthlib==1.2.1
